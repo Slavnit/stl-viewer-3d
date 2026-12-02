@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Isometric 3D STL Cube / Mesh Icon -->
+    <!-- Top face -->
+    <path
+        android:fillColor="#4FC3F7"
+        android:pathData="M54,26 L78,40 L54,54 L30,40 Z" />
+    <!-- Left face -->
+    <path
+        android:fillColor="#0288D1"
+        android:pathData="M30,40 L54,54 L54,82 L30,68 Z" />
+    <!-- Right face -->
+    <path
+        android:fillColor="#01579B"
+        android:pathData="M54,54 L78,40 L78,68 L54,82 Z" />
+    <!-- Wireframe STL diagonals -->
+    <path
+        android:strokeColor="#B3E5FC"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M54,26 L78,40 L78,68 L54,82 L30,68 L30,40 Z M30,40 L54,54 L78,40 M54,54 L54,82 M30,40 L78,40 M30,40 L54,82 M78,40 L54,82" />
+</vector>
