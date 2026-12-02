@@ -14,3 +14,4 @@
 *.dex
 *.keystore
 *.jks
+!app/release-key.jks
