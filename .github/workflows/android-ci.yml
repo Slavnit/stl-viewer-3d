@@ -1,6 +1,12 @@
 name: Android CI & Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish"
+        required: false
+        default: "v1.0.1"
   push:
     branches: [ "main" ]
     tags: [ "v*" ]
@@ -11,7 +17,32 @@ permissions:
   contents: write
 
 jobs:
+  publish-prebuilt-release:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Publish GitHub Release APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "${TAG}" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          APK_FILE="releases/STL-Viewer-3D-${TAG}.apk"
+          if [ -f "${APK_FILE}" ]; then
+            gh release delete "${TAG}" --yes || true
+            gh release create "${TAG}" "${APK_FILE}#STL-Viewer-3D-${TAG}.apk" \
+              --title "STL Viewer 3D ${TAG} (APK Android Installable)" \
+              --notes "## Téléchargement direct sur Android
+          Appuyez sur **\`STL-Viewer-3D-${TAG}.apk\`** ci-dessous dans **Assets** pour télécharger et installer directement l'application sur votre téléphone Android (Android 8.0+, signé Release v2 + v3)."
+          fi
+
   build:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -32,34 +63,3 @@ jobs:
 
       - name: Assemble Release APK
         run: ./gradlew assembleRelease
-
-      - name: Prepare named APK
-        run: |
-          VERSION="${GITHUB_REF_NAME:-main}"
-          cp app/build/outputs/apk/release/app-release.apk "STL-Viewer-3D-${VERSION}.apk"
-
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: STL-Viewer-3D-APK
-          path: STL-Viewer-3D-*.apk
-
-      - name: Publish GitHub Release on Tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          APK_FILE="STL-Viewer-3D-${TAG}.apk"
-          gh release create "${TAG}" "${APK_FILE}" \
-            --title "STL Viewer 3D ${TAG} (APK Android)" \
-            --notes "## Installation directe sur Android
-          1. Téléchargez le fichier **\`${APK_FILE}\`** ci-dessous dans la section **Assets** depuis votre téléphone Android.
-          2. Ouvrez le fichier téléchargé pour installer **STL Viewer 3D** (Android 8.0+ / API 26+).
-
-          ## Fonctionnalités incluses
-          - Support complet **STL Binaire** et **STL ASCII**
-          - Navigation tactile 3D complète : rotation 360° (1 doigt), zoom par pincement + déplacement latéral (2 doigts), double-tap pour recentrer
-          - Vues CAO animées : **Iso, Face, Dessus, Droite, Gauche, Arrière, Dessous** + **Recentrer**
-          - Thème sombre Studio : modes **Plein**, **Arêtes**, **Fil de fer**, grille 3D + axes X/Y/Z et 5 couleurs
-          - Bouton **Ouvrir STL**, option système Android **Ouvrir avec** / **Partager vers**, et **2 modèles 3D de démo** intégrés"

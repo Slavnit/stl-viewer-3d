@@ -15,3 +15,4 @@
 *.keystore
 *.jks
 !app/release-key.jks
+!releases/*.apk
