@@ -1,5 +1,7 @@
 package com.stlviewer3d.app.ui
 
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -29,13 +31,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridOn
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Straighten
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,17 +50,21 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,9 +82,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import com.stlviewer3d.app.model.DemoModel
 import com.stlviewer3d.app.model.ModelColorPreset
-import com.stlviewer3d.app.model.StlMesh
+import com.stlviewer3d.app.model.RenderMode
+import com.stlviewer3d.app.model.SectionAxis
 import com.stlviewer3d.app.renderer.StlSurfaceView
 import com.stlviewer3d.app.renderer.ViewPreset
 import com.stlviewer3d.app.ui.theme.AccentCyan
@@ -83,8 +94,10 @@ import com.stlviewer3d.app.ui.theme.HudSurfaceElevated
 import com.stlviewer3d.app.ui.theme.StudioBackground
 import com.stlviewer3d.app.ui.theme.TextPrimary
 import com.stlviewer3d.app.ui.theme.TextSecondary
+import com.stlviewer3d.app.util.ScreenshotExporter
 import java.util.Locale
 
+@Suppress("DEPRECATION")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StlViewerScreen(viewModel: StlViewModel) {
@@ -94,14 +107,29 @@ fun StlViewerScreen(viewModel: StlViewModel) {
 
     var surfaceViewRef by remember { mutableStateOf<StlSurfaceView?>(null) }
     var uploadedMeshVersion by remember { mutableLongStateOf(-1L) }
-    var showDemoMenu by remember { mutableStateOf(false) }
-    var showInfoSheet by remember { mutableStateOf(false) }
+
+    var showLibrarySheet by remember { mutableStateOf(false) }
+    var showAnalysisSheet by remember { mutableStateOf(false) }
+    var showRenderModeMenu by remember { mutableStateOf(false) }
+    var showSectionCard by remember { mutableStateOf(false) }
+
+    var cubeYaw by remember { mutableFloatStateOf(ViewPreset.ISO.yawDeg) }
+    var cubePitch by remember { mutableFloatStateOf(ViewPreset.ISO.pitchDeg) }
 
     val openDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            showLibrarySheet = false
             viewModel.loadFromUri(context, uri)
+        }
+    }
+
+    val openFolderTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            viewModel.onFolderConnected(context, treeUri)
         }
     }
 
@@ -129,6 +157,13 @@ fun StlViewerScreen(viewModel: StlViewModel) {
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 StlSurfaceView(ctx).also { glView ->
+                    glView.onCameraAnglesChangedUi = { yaw, pitch ->
+                        cubeYaw = yaw
+                        cubePitch = pitch
+                    }
+                    glView.onMeasurementPointPicked = { pt ->
+                        viewModel.onSurfacePointTapped(pt)
+                    }
                     surfaceViewRef = glView
                 }
             },
@@ -136,6 +171,10 @@ fun StlViewerScreen(viewModel: StlViewModel) {
                 glView.stlRenderer.renderMode = state.renderMode
                 glView.stlRenderer.colorPreset = state.colorPreset
                 glView.stlRenderer.showGridAndAxes = state.showGridAndAxes
+                glView.stlRenderer.sectionPlane = state.sectionPlane
+                glView.stlRenderer.measurementState = state.measurement
+                glView.cameraController.isOrthographic = state.isOrthographic
+                glView.cameraController.isTurntable = state.isTurntable
 
                 val currentMesh = state.mesh
                 if (currentMesh != null && uploadedMeshVersion != state.meshVersion) {
@@ -147,7 +186,7 @@ fun StlViewerScreen(viewModel: StlViewModel) {
             }
         )
 
-        // Barre supérieure flottante (Titre + Infos rapides + Bouton Ouvrir un STL + Démo)
+        // Barre supérieure + Sélecteur multi-pièces ZIP + ViewCube + Bandeaux d'outils actifs
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -165,7 +204,7 @@ fun StlViewerScreen(viewModel: StlViewModel) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -180,26 +219,26 @@ fun StlViewerScreen(viewModel: StlViewModel) {
                         val subtitle = state.mesh?.let { mesh ->
                             String.format(
                                 Locale.US,
-                                "%,d triangles • %.1f × %.1f × %.1f mm",
+                                "%,d tri • %.1f × %.1f × %.1f mm",
                                 mesh.triangleCount,
                                 mesh.sizeX,
                                 mesh.sizeY,
                                 mesh.sizeZ
                             ).replace(',', ' ')
-                        } ?: "Prêt à charger un fichier .stl"
+                        } ?: "STL • 3MF • OBJ • ZIP"
                         Text(
                             text = subtitle,
                             color = TextSecondary,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
 
                     Button(
-                        onClick = { openDocumentLauncher.launch(arrayOf("*/*")) },
+                        onClick = { showLibrarySheet = true },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = AccentCyan,
                             contentColor = Color(0xFF04131F)
@@ -209,105 +248,301 @@ fun StlViewerScreen(viewModel: StlViewModel) {
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.FolderOpen,
-                            contentDescription = "Ouvrir un STL",
-                            modifier = Modifier.size(18.dp)
+                            contentDescription = "Ouvrir ou parcourir",
+                            modifier = Modifier.size(17.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = "Ouvrir STL",
+                            text = "Ouvrir",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
 
-                    Box {
-                        IconButton(onClick = { showDemoMenu = true }) {
-                            Icon(
-                                imageVector = Icons.Rounded.ViewInAr,
-                                contentDescription = "Modèles démo",
-                                tint = TextPrimary
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showDemoMenu,
-                            onDismissRequest = { showDemoMenu = false },
-                            modifier = Modifier.background(HudSurfaceElevated)
-                        ) {
-                            DemoModel.entries.forEach { demo ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text(
-                                                text = demo.displayTitle,
-                                                color = TextPrimary,
-                                                fontWeight = FontWeight.Medium,
-                                                fontSize = 14.sp
-                                            )
-                                            Text(
-                                                text = demo.description,
-                                                color = TextSecondary,
-                                                fontSize = 11.sp
-                                            )
-                                        }
-                                    },
-                                    onClick = {
-                                        showDemoMenu = false
-                                        viewModel.loadDemo(context, demo)
-                                    }
-                                )
+                    IconButton(
+                        onClick = {
+                            val glView = surfaceViewRef ?: return@IconButton
+                            val meshSnap = state.mesh
+                            val measureSnap = state.measurement
+                            glView.stlRenderer.requestScreenshot { bmp ->
+                                Handler(Looper.getMainLooper()).post {
+                                    ScreenshotExporter.annotateAndShare(
+                                        context = context,
+                                        glBitmap = bmp,
+                                        mesh = meshSnap,
+                                        measurement = measureSnap
+                                    )
+                                }
                             }
                         }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PhotoCamera,
+                            contentDescription = "Capturer et partager en HD",
+                            tint = TextPrimary
+                        )
                     }
 
-                    IconButton(onClick = { showInfoSheet = true }) {
+                    IconButton(onClick = { showAnalysisSheet = true }) {
                         Icon(
-                            imageVector = Icons.Rounded.Info,
-                            contentDescription = "Informations et gestes",
-                            tint = TextSecondary
+                            imageVector = Icons.Rounded.Analytics,
+                            contentDescription = "Analyse CAO et calculateur d'impression 3D",
+                            tint = AccentCyan
                         )
                     }
                 }
             }
 
-            // Bannière d'erreur éventuelle
-            AnimatedVisibility(
-                visible = state.errorMessage != null,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
+            // Sélecteur de pièces lorsqu'une archive .ZIP contient plusieurs fichiers 3D
+            val siblings = state.mesh?.zipSiblingEntries.orEmpty()
+            if (siblings.size > 1) {
                 Surface(
-                    color = Color(0xE6450A0A),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, Color(0xFFF87171)),
+                    color = HudSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, HudBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = state.errorMessage ?: "",
-                            color = Color(0xFFFECACA),
-                            fontSize = 13.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = { viewModel.dismissError() },
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Fermer",
-                                tint = Color(0xFFFECACA),
-                                modifier = Modifier.size(18.dp)
-                            )
+                        Text("Archive ZIP :", color = TextSecondary, fontSize = 11.sp)
+                        siblings.forEach { entryPath ->
+                            val shortName = entryPath.substringAfterLast('/')
+                            val active = shortName == state.mesh?.name
+                            Surface(
+                                color = if (active) AccentCyan.copy(alpha = 0.22f) else Color(0x331E293B),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, if (active) AccentCyan else HudBorder),
+                                modifier = Modifier.clickable { viewModel.loadZipSiblingEntry(entryPath) }
+                            ) {
+                                Text(
+                                    text = shortName,
+                                    color = if (active) AccentCyan else TextPrimary,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
                         }
+                    }
+                }
+            }
+
+            // Ligne supérieure sous l'en-tête : Bandeau Règle 3D / Coupe à gauche + ViewCube 3D à droite
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Bannière Règle 3D point-à-point
+                    AnimatedVisibility(visible = state.measurement.enabled) {
+                        val m = state.measurement
+                        Surface(
+                            color = HudSurfaceElevated,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, Color(0xFFFBBF24)),
+                            modifier = Modifier.padding(end = 8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    val dist = m.distanceMm
+                                    if (dist != null) {
+                                        Text(
+                                            text = String.format(Locale.US, "Distance A–B : %.2f mm", dist),
+                                            color = Color(0xFFFDE68A),
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp
+                                        )
+                                        Text(
+                                            text = String.format(
+                                                Locale.US,
+                                                "ΔX %.2f  •  ΔY %.2f  •  ΔZ %.2f mm",
+                                                m.deltaX, m.deltaY, m.deltaZ
+                                            ),
+                                            color = TextSecondary,
+                                            fontSize = 11.sp
+                                        )
+                                    } else if (m.pointA == null) {
+                                        Text(
+                                            text = "Règle 3D : touchez le point A sur l'objet",
+                                            color = Color(0xFFFDE68A),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "Point A placé — touchez le point B",
+                                            color = Color(0xFF6EE7B7),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { viewModel.toggleMeasurementTool() },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Fermer la règle",
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Carte Coupe transversale interactive (Section Plane X/Y/Z)
+                    AnimatedVisibility(visible = showSectionCard) {
+                        Surface(
+                            color = HudSurfaceElevated,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.7f)),
+                            modifier = Modifier.padding(end = 8.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    SectionAxis.entries.forEach { ax ->
+                                        val sel = state.sectionPlane.axis == ax
+                                        Surface(
+                                            color = if (sel) AccentCyan.copy(alpha = 0.25f) else Color(0x331E293B),
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, if (sel) AccentCyan else HudBorder),
+                                            modifier = Modifier.clickable { viewModel.setSectionAxis(ax) }
+                                        ) {
+                                            Text(
+                                                text = ax.label,
+                                                color = if (sel) AccentCyan else TextPrimary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.toggleSectionInverted() },
+                                        modifier = Modifier.size(26.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SwapHoriz,
+                                            contentDescription = "Inverser le sens de coupe",
+                                            tint = AccentCyan,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            viewModel.setSectionAxis(SectionAxis.NONE)
+                                            showSectionCard = false
+                                        },
+                                        modifier = Modifier.size(26.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Fermer coupe",
+                                            tint = TextSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+
+                                if (state.sectionPlane.axis != SectionAxis.NONE) {
+                                    Slider(
+                                        value = state.sectionPlane.fraction,
+                                        onValueChange = { viewModel.setSectionFraction(it) },
+                                        valueRange = 0f..1f,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = AccentCyan,
+                                            activeTrackColor = AccentCyan
+                                        ),
+                                        modifier = Modifier.height(28.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Bannière d'erreur éventuelle
+                    AnimatedVisibility(
+                        visible = state.errorMessage != null,
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        Surface(
+                            color = Color(0xE6450A0A),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, Color(0xFFF87171)),
+                            modifier = Modifier.padding(end = 8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = state.errorMessage ?: "",
+                                    color = Color(0xFFFECACA),
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { viewModel.dismissError() },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Fermer",
+                                        tint = Color(0xFFFECACA),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Cube d'orientation 3D interactif (ViewCube)
+                Surface(
+                    color = HudSurface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, HudBorder)
+                ) {
+                    Box(modifier = Modifier.padding(4.dp)) {
+                        ViewCubeGizmo(
+                            yawDeg = cubeYaw,
+                            pitchDeg = cubePitch,
+                            size = 68.dp,
+                            onSelectPreset = { preset ->
+                                viewModel.markPresetSelected(preset)
+                                surfaceViewRef?.let { view ->
+                                    view.cameraController.applyPreset(preset, recenter = false)
+                                    view.requestRender()
+                                }
+                            }
+                        )
                     }
                 }
             }
         }
 
-        // Indicateur de chargement centré
+        // Indicateur de chargement en streaming avec barre de progression en %
         AnimatedVisibility(
             visible = state.isLoading,
             enter = fadeIn(),
@@ -317,29 +552,44 @@ fun StlViewerScreen(viewModel: StlViewModel) {
             Surface(
                 color = HudSurfaceElevated,
                 shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, HudBorder)
+                border = BorderStroke(1.dp, HudBorder),
+                modifier = Modifier.width(260.dp)
             ) {
-                Row(
+                Column(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    CircularProgressIndicator(
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = AccentCyan,
+                            strokeWidth = 3.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "Chargement 3D… ${state.loadingProgressPercent}%",
+                            color = TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { (state.loadingProgressPercent / 100f).coerceIn(0.04f, 1f) },
                         color = AccentCyan,
-                        strokeWidth = 3.dp,
-                        modifier = Modifier.size(26.dp)
-                    )
-                    Text(
-                        text = "Analyse du fichier STL…",
-                        color = TextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium
+                        trackColor = Color(0xFF1E293B),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
                     )
                 }
             }
         }
 
-        // Dock inférieur : Outils d'affichage + Navigation 3D (Iso / Face / Dessus / Droite / Recentrer / Zoom)
+        // Dock inférieur : Outils CAO + Modes matériaux + Vues Caméra
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -348,7 +598,6 @@ fun StlViewerScreen(viewModel: StlViewModel) {
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Ligne d'outils rapides : Mode de rendu, Grille, Couleur, Zoom -/+, Recentrer
             Surface(
                 color = HudSurface,
                 shape = RoundedCornerShape(16.dp),
@@ -361,30 +610,97 @@ fun StlViewerScreen(viewModel: StlViewModel) {
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
+                    // Sélecteur de matériau / mode de rendu
+                    Box {
+                        SmallHudButton(
+                            label = state.renderMode.label,
+                            active = true,
+                            icon = {
+                                Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(15.dp))
+                            },
+                            onClick = { showRenderModeMenu = true }
+                        )
+                        DropdownMenu(
+                            expanded = showRenderModeMenu,
+                            onDismissRequest = { showRenderModeMenu = false },
+                            modifier = Modifier.background(HudSurfaceElevated)
+                        ) {
+                            RenderMode.entries.forEach { mode ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = mode.label,
+                                            color = if (state.renderMode == mode) AccentCyan else TextPrimary,
+                                            fontWeight = if (state.renderMode == mode) FontWeight.Bold else FontWeight.Normal,
+                                            fontSize = 13.sp
+                                        )
+                                    },
+                                    onClick = {
+                                        showRenderModeMenu = false
+                                        viewModel.setRenderMode(mode)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // Coupe transversale 3D (Section Plane)
                     SmallHudButton(
-                        label = state.renderMode.label,
-                        active = true,
+                        label = "Coupe",
+                        active = showSectionCard || state.sectionPlane.axis != SectionAxis.NONE,
                         icon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Layers,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp)
-                            )
+                            Icon(Icons.Rounded.ContentCut, contentDescription = null, modifier = Modifier.size(15.dp))
                         },
-                        onClick = { viewModel.cycleRenderMode() }
+                        onClick = {
+                            val nextVisible = !showSectionCard
+                            showSectionCard = nextVisible
+                            if (nextVisible && state.sectionPlane.axis == SectionAxis.NONE) {
+                                viewModel.setSectionAxis(SectionAxis.Z)
+                            }
+                        }
                     )
 
+                    // Règle de mesure 3D point-à-point
+                    SmallHudButton(
+                        label = "Règle mm",
+                        active = state.measurement.enabled,
+                        icon = {
+                            Icon(Icons.Rounded.Straighten, contentDescription = null, modifier = Modifier.size(15.dp))
+                        },
+                        onClick = { viewModel.toggleMeasurementTool() }
+                    )
+
+                    // Projection Orthographique / Perspective
+                    SmallHudButton(
+                        label = if (state.isOrthographic) "Ortho" else "Persp",
+                        active = state.isOrthographic,
+                        icon = {
+                            Icon(Icons.Rounded.ViewInAr, contentDescription = null, modifier = Modifier.size(15.dp))
+                        },
+                        onClick = { viewModel.toggleOrthographic() }
+                    )
+
+                    // Rotation automatique Turntable
+                    SmallHudButton(
+                        label = "Auto 360°",
+                        active = state.isTurntable,
+                        icon = {
+                            Icon(Icons.Rounded.Autorenew, contentDescription = null, modifier = Modifier.size(15.dp))
+                        },
+                        onClick = {
+                            viewModel.toggleTurntable()
+                            surfaceViewRef?.requestRender()
+                        }
+                    )
+
+                    // Grille & Axes
                     SmallHudButton(
                         label = "Grille",
                         active = state.showGridAndAxes,
                         icon = {
-                            Icon(
-                                imageVector = Icons.Rounded.GridOn,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp)
-                            )
+                            Icon(Icons.Rounded.GridOn, contentDescription = null, modifier = Modifier.size(15.dp))
                         },
                         onClick = { viewModel.toggleGridAndAxes() }
                     )
@@ -393,13 +709,13 @@ fun StlViewerScreen(viewModel: StlViewModel) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 4.dp)
+                        modifier = Modifier.padding(horizontal = 3.dp)
                     ) {
                         ModelColorPreset.entries.forEach { preset ->
                             val isSelected = state.colorPreset == preset
                             Box(
                                 modifier = Modifier
-                                    .size(if (isSelected) 24.dp else 20.dp)
+                                    .size(if (isSelected) 23.dp else 19.dp)
                                     .clip(CircleShape)
                                     .background(Color(preset.previewColorHex))
                                     .border(
@@ -411,8 +727,6 @@ fun StlViewerScreen(viewModel: StlViewModel) {
                             )
                         }
                     }
-
-                    Spacer(modifier = Modifier.width(2.dp))
 
                     // Zoom - / Zoom + / Recentrer
                     IconPillButton(
@@ -443,11 +757,7 @@ fun StlViewerScreen(viewModel: StlViewModel) {
                         label = "Recentrer",
                         active = false,
                         icon = {
-                            Icon(
-                                imageVector = Icons.Rounded.CenterFocusStrong,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp)
-                            )
+                            Icon(Icons.Rounded.CenterFocusStrong, contentDescription = null, modifier = Modifier.size(15.dp))
                         },
                         onClick = {
                             surfaceViewRef?.let { view ->
@@ -459,7 +769,7 @@ fun StlViewerScreen(viewModel: StlViewModel) {
                 }
             }
 
-            // Barre des vues prédéfinies : Iso, Face, Dessus, Droite, Gauche, Arrière, Dessous
+            // Barre des vues prédéfinies CAO
             Surface(
                 color = HudSurface,
                 shape = RoundedCornerShape(16.dp),
@@ -504,13 +814,56 @@ fun StlViewerScreen(viewModel: StlViewModel) {
             }
         }
 
-        if (showInfoSheet) {
+        if (showLibrarySheet) {
             ModalBottomSheet(
-                onDismissRequest = { showInfoSheet = false },
+                onDismissRequest = { showLibrarySheet = false },
                 containerColor = Color(0xFF111827),
                 contentColor = TextPrimary
             ) {
-                ModelInfoAndHelpSheet(mesh = state.mesh)
+                ModelLibraryBottomSheetContent(
+                    context = context,
+                    recentModels = state.recentModels,
+                    scannedFiles = state.scannedFiles,
+                    isScanning = state.isScanningFiles,
+                    connectedFolderCount = state.connectedFolderCount,
+                    onSelectRecent = { entry ->
+                        showLibrarySheet = false
+                        viewModel.loadRecentEntry(context, entry)
+                    },
+                    onSelectScanned = { scanned ->
+                        showLibrarySheet = false
+                        viewModel.loadFromUri(context, scanned.uri)
+                    },
+                    onSelectDemo = { demo ->
+                        showLibrarySheet = false
+                        viewModel.loadDemo(context, demo)
+                    },
+                    onConnectFolder = { openFolderTreeLauncher.launch(null) },
+                    onOpenSystemPicker = { openDocumentLauncher.launch(arrayOf("*/*")) },
+                    onRefreshScan = { viewModel.refreshScannedFiles(context) }
+                )
+            }
+        }
+
+        if (showAnalysisSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showAnalysisSheet = false },
+                containerColor = Color(0xFF111827),
+                contentColor = TextPrimary
+            ) {
+                AnalysisAndPrintCalculatorSheet(
+                    mesh = state.mesh,
+                    material = state.printMaterial,
+                    infillPercent = state.infillPercent,
+                    spoolPriceEurPerKg = state.spoolPriceEurPerKg,
+                    onSelectMaterial = { viewModel.setPrintMaterial(it) },
+                    onChangeInfill = { viewModel.setInfillPercent(it) },
+                    onChangePrice = { viewModel.setSpoolPrice(it) },
+                    onShowOverhangsIn3D = {
+                        showAnalysisSheet = false
+                        viewModel.setRenderMode(RenderMode.OVERHANGS)
+                    }
+                )
             }
         }
     }
@@ -535,8 +888,8 @@ private fun SmallHudButton(
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Box(modifier = Modifier.size(15.dp), contentAlignment = Alignment.Center) {
-                androidx.compose.runtime.CompositionLocalProvider(
-                    androidx.compose.material3.LocalContentColor provides (if (active) AccentCyan else TextPrimary)
+                CompositionLocalProvider(
+                    LocalContentColor provides (if (active) AccentCyan else TextPrimary)
                 ) {
                     icon()
                 }
@@ -566,103 +919,9 @@ private fun IconPillButton(
             .clickable(onClick = onClick, onClickLabel = contentDescription)
     ) {
         Box(contentAlignment = Alignment.Center) {
-            androidx.compose.runtime.CompositionLocalProvider(
-                androidx.compose.material3.LocalContentColor provides TextPrimary
-            ) {
+            CompositionLocalProvider(LocalContentColor provides TextPrimary) {
                 icon()
             }
         }
-    }
-}
-
-@Composable
-private fun ModelInfoAndHelpSheet(mesh: StlMesh?) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp)
-            .padding(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text(
-            text = "Détails du modèle & Contrôles 3D",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = TextPrimary
-        )
-
-        if (mesh != null) {
-            Surface(
-                color = Color(0xFF1E293B),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    InfoRow("Nom", mesh.name)
-                    InfoRow("Format", mesh.format.label)
-                    InfoRow("Triangles", String.format(Locale.US, "%,d", mesh.triangleCount).replace(',', ' '))
-                    InfoRow(
-                        "Dimensions (X × Y × Z)",
-                        String.format(Locale.US, "%.2f × %.2f × %.2f mm", mesh.sizeX, mesh.sizeY, mesh.sizeZ)
-                    )
-                    InfoRow(
-                        "Volume estimé",
-                        String.format(Locale.US, "%.2f cm³ (%.0f mm³)", mesh.volumeMm3 / 1000.0, mesh.volumeMm3)
-                    )
-                    InfoRow(
-                        "Taille fichier",
-                        formatFileSize(mesh.fileSizeBytes)
-                    )
-                }
-            }
-        }
-
-        HorizontalDivider(color = HudBorder)
-
-        Text(
-            text = "Gestes tactiles",
-            fontWeight = FontWeight.SemiBold,
-            color = AccentCyan,
-            fontSize = 14.sp
-        )
-        Text(
-            text = "• 1 doigt : Rotation orbitale 360° autour de l'objet\n" +
-                "• 2 doigts (pincement) : Zoom avant / arrière\n" +
-                "• 2 doigts (glisser) : Déplacement latéral (pan)\n" +
-                "• Double-tap : Réinitialiser vers la vue isométrique",
-            color = TextSecondary,
-            fontSize = 13.sp,
-            lineHeight = 20.sp
-        )
-    }
-}
-
-@Composable
-private fun InfoRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(text = label, color = TextSecondary, fontSize = 13.sp)
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = value,
-            color = TextPrimary,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-private fun formatFileSize(bytes: Long): String {
-    return when {
-        bytes >= 1_048_576L -> String.format(Locale.US, "%.2f Mo", bytes / 1_048_576.0)
-        bytes >= 1_024L -> String.format(Locale.US, "%.1f Ko", bytes / 1_024.0)
-        else -> "$bytes octets"
     }
 }

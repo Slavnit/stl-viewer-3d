@@ -1,15 +1,82 @@
 package com.stlviewer3d.app.model
 
+import kotlin.math.abs
+import kotlin.math.sqrt
+
 enum class StlFormat(val label: String) {
     BINARY("STL Binaire"),
-    ASCII("STL ASCII")
+    ASCII("STL ASCII"),
+    OBJ("Wavefront OBJ"),
+    THREE_MF("Impression 3MF")
 }
 
 enum class RenderMode(val label: String) {
     SHADED("Plein"),
     SHADED_EDGES("Arêtes"),
-    WIREFRAME("Fil de fer")
+    WIREFRAME("Fil de fer"),
+    XRAY("Rayons X"),
+    METALLIC("Métal"),
+    CLAY("Argile"),
+    OVERHANGS("Surplombs >45°")
 }
+
+enum class SectionAxis(val label: String) {
+    NONE("Off"),
+    X("Axe X"),
+    Y("Axe Y"),
+    Z("Axe Z")
+}
+
+data class SectionPlaneState(
+    val axis: SectionAxis = SectionAxis.NONE,
+    val fraction: Float = 0.5f,
+    val inverted: Boolean = false
+)
+
+enum class PrintMaterial(
+    val label: String,
+    val densityGPerCm3: Double,
+    val isResin: Boolean = false
+) {
+    PLA("PLA", 1.24),
+    PETG("PETG", 1.27),
+    ABS("ABS / ASA", 1.05),
+    TPU("TPU", 1.21),
+    RESIN("Résine SLA", 1.12, isResin = true)
+}
+
+data class Point3D(val x: Float, val y: Float, val z: Float)
+
+data class MeasurementState(
+    val enabled: Boolean = false,
+    val pointA: Point3D? = null,
+    val pointB: Point3D? = null
+) {
+    val distanceMm: Float?
+        get() {
+            val a = pointA ?: return null
+            val b = pointB ?: return null
+            val dx = b.x - a.x
+            val dy = b.y - a.y
+            val dz = b.z - a.z
+            return sqrt(dx * dx + dy * dy + dz * dz)
+        }
+
+    val deltaX: Float
+        get() = if (pointA != null && pointB != null) abs(pointB.x - pointA.x) else 0f
+
+    val deltaY: Float
+        get() = if (pointA != null && pointB != null) abs(pointB.y - pointA.y) else 0f
+
+    val deltaZ: Float
+        get() = if (pointA != null && pointB != null) abs(pointB.z - pointA.z) else 0f
+}
+
+data class MeshDiagnostics(
+    val isWatertight: Boolean,
+    val openEdges: Int,
+    val nonManifoldEdges: Int
+)
 
 enum class ModelColorPreset(
     val label: String,
@@ -33,17 +100,17 @@ enum class DemoModel(
     MECHANICAL_PART(
         assetFileName = "demo_mechanical_part.stl",
         displayTitle = "Pièce mécanique (Démo)",
-        description = "Support asymétrique avec engrenage — idéal pour tester les vues Face, Dessus, Droite et Iso"
+        description = "Support asymétrique avec engrenage — idéal pour tester la coupe 3D, la règle mm et les vues CAO"
     ),
     TORUS_KNOT(
         assetFileName = "demo_torus_knot.stl",
         displayTitle = "Nœud torique 3D (Démo)",
-        description = "Sculpture courbe à 6 400 triangles — idéale pour tester l'ombrage et la rotation 360°"
+        description = "Sculpture courbe à 6 400 triangles — idéale pour tester les matériaux Métal, Argile et Rayons X"
     )
 }
 
 /**
- * Représente un maillage 3D STL prêt à être envoyé dans un VBO OpenGL ES.
+ * Maillage 3D prêt à être envoyé dans un VBO OpenGL ES.
  * Chaque sommet utilise 8 flottants entrelacés (32 octets alignés) :
  * [px, py, pz, nx, ny, nz, baryX, baryY] (avec baryZ = 1 - baryX - baryY).
  */
@@ -59,7 +126,11 @@ class StlMesh(
     val minZ: Float,
     val maxZ: Float,
     val volumeMm3: Double,
-    val fileSizeBytes: Long
+    val fileSizeBytes: Long,
+    val surfaceAreaMm2: Double = 0.0,
+    val overhangAreaMm2: Double = 0.0,
+    val diagnostics: MeshDiagnostics? = null,
+    val zipSiblingEntries: List<String> = emptyList()
 ) {
     val vertexCount: Int
         get() = triangleCount * 3
@@ -87,8 +158,15 @@ class StlMesh(
             val dx = sizeX * 0.5f
             val dy = sizeY * 0.5f
             val dz = sizeZ * 0.5f
-            val r = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+            val r = sqrt(dx * dx + dy * dy + dz * dz)
             return if (r < 1e-4f) 1.0f else r
+        }
+
+    val overhangPercentage: Float
+        get() = if (surfaceAreaMm2 > 1e-4) {
+            ((overhangAreaMm2 / surfaceAreaMm2) * 100.0).toFloat().coerceIn(0f, 100f)
+        } else {
+            0f
         }
 
     companion object {

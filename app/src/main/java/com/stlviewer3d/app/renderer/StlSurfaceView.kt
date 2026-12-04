@@ -3,28 +3,51 @@ package com.stlviewer3d.app.renderer
 import android.annotation.SuppressLint
 import android.content.Context
 import android.opengl.GLSurfaceView
+import android.os.Handler
+import android.os.Looper
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.ViewConfiguration
+import com.stlviewer3d.app.model.Point3D
 import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.egl.EGLDisplay
+import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
- * Vue OpenGL ES interactive gérant la navigation tactile complète :
- * - 1 doigt : rotation orbitale 360° fluide
- * - 2 doigts : zoom par pincement (pinch) + déplacement latéral (pan) simultanés
- * - Double-tap : recentrage fluide sur le modèle 3D
+ * Vue OpenGL ES interactive gérant :
+ * - 1 doigt (glissement) : rotation orbitale 360° fluide
+ * - 1 doigt (appui court en mode Règle 3D) : sélection d'un point 3D par raycasting
+ * - 2 doigts : zoom par pincement + déplacement latéral (pan) simultanés
+ * - Double-tap : recentrage fluide
  */
 class StlSurfaceView(context: Context) : GLSurfaceView(context) {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val touchSlopPx = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+
+    var onCameraAnglesChangedUi: ((Float, Float) -> Unit)? = null
+    var onMeasurementPointPicked: ((Point3D?) -> Unit)? = null
 
     val cameraController = CameraController()
     val stlRenderer = StlGlRenderer(
         camera = cameraController,
-        onRequestRender = { requestRender() }
+        onRequestRender = { requestRender() },
+        onCameraAnglesChanged = { yaw, pitch ->
+            mainHandler.post {
+                onCameraAnglesChangedUi?.invoke(yaw, pitch)
+            }
+        }
     )
 
     private var activePointerCount = 0
+    private var downX = 0f
+    private var downY = 0f
+    private var downTimeMs = 0L
+    private var movedBeyondSlop = false
+    private var hadMultiTouchInGesture = false
+
     private var lastSingleX = 0f
     private var lastSingleY = 0f
     private var lastMidX = 0f
@@ -35,9 +58,12 @@ class StlSurfaceView(context: Context) : GLSurfaceView(context) {
         context,
         object : GestureDetector.SimpleOnGestureListener() {
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                cameraController.resetToIsoSmooth()
-                requestRender()
-                return true
+                if (!stlRenderer.measurementState.enabled) {
+                    cameraController.resetToIsoSmooth()
+                    requestRender()
+                    return true
+                }
+                return false
             }
         }
     )
@@ -56,13 +82,21 @@ class StlSurfaceView(context: Context) : GLSurfaceView(context) {
         val pointerCount = event.pointerCount
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                cameraController.isUserTouching = true
                 activePointerCount = 1
-                lastSingleX = event.getX(0)
-                lastSingleY = event.getY(0)
+                downX = event.getX(0)
+                downY = event.getY(0)
+                downTimeMs = event.eventTime
+                movedBeyondSlop = false
+                hadMultiTouchInGesture = false
+                lastSingleX = downX
+                lastSingleY = downY
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
                 if (pointerCount >= 2) {
+                    hadMultiTouchInGesture = true
+                    movedBeyondSlop = true
                     activePointerCount = 2
                     lastMidX = (event.getX(0) + event.getX(1)) * 0.5f
                     lastMidY = (event.getY(0) + event.getY(1)) * 0.5f
@@ -74,16 +108,21 @@ class StlSurfaceView(context: Context) : GLSurfaceView(context) {
                 if (pointerCount == 1 && activePointerCount == 1) {
                     val x = event.getX(0)
                     val y = event.getY(0)
+                    if (!movedBeyondSlop && hypot(x - downX, y - downY) > touchSlopPx) {
+                        movedBeyondSlop = true
+                    }
                     val dx = x - lastSingleX
                     val dy = y - lastSingleY
                     lastSingleX = x
                     lastSingleY = y
 
-                    if (dx != 0f || dy != 0f) {
+                    if (movedBeyondSlop && (dx != 0f || dy != 0f)) {
                         cameraController.orbitByPixels(dx, dy, height)
                         requestRender()
                     }
                 } else if (pointerCount >= 2) {
+                    hadMultiTouchInGesture = true
+                    movedBeyondSlop = true
                     if (activePointerCount < 2) {
                         activePointerCount = 2
                         lastMidX = (event.getX(0) + event.getX(1)) * 0.5f
@@ -106,7 +145,7 @@ class StlSurfaceView(context: Context) : GLSurfaceView(context) {
                         }
                         if (lastPinchDist > 8f && pinchDist > 8f) {
                             val scale = pinchDist / lastPinchDist
-                            if (kotlin.math.abs(scale - 1f) > 0.001f) {
+                            if (abs(scale - 1f) > 0.001f) {
                                 cameraController.zoomByScale(scale)
                                 changed = true
                             }
@@ -147,8 +186,31 @@ class StlSurfaceView(context: Context) : GLSurfaceView(context) {
                 }
             }
 
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP -> {
+                cameraController.isUserTouching = false
                 activePointerCount = 0
+                val tapDuration = event.eventTime - downTimeMs
+                if (stlRenderer.measurementState.enabled &&
+                    !movedBeyondSlop &&
+                    !hadMultiTouchInGesture &&
+                    tapDuration < 350L
+                ) {
+                    val tapX = event.x
+                    val tapY = event.y
+                    val hit = stlRenderer.pickPointOnModel(tapX, tapY)
+                    onMeasurementPointPicked?.invoke(hit)
+                    requestRender()
+                } else if (cameraController.isTurntable) {
+                    requestRender()
+                }
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                cameraController.isUserTouching = false
+                activePointerCount = 0
+                if (cameraController.isTurntable) {
+                    requestRender()
+                }
             }
         }
         return true
@@ -161,10 +223,6 @@ class StlSurfaceView(context: Context) : GLSurfaceView(context) {
         return hypot(dx, dy)
     }
 
-    /**
-     * Tente l'anticrénelage matériel MSAA 4x avec tampon de profondeur 24/16 bits,
-     * avec repli automatique propre si le GPU ne supporte pas le MSAA.
-     */
     private class MultisampleFallbackConfigChooser : EGLConfigChooser {
         override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
             val msaaSpec = intArrayOf(
@@ -173,7 +231,7 @@ class StlSurfaceView(context: Context) : GLSurfaceView(context) {
                 EGL10.EGL_BLUE_SIZE, 8,
                 EGL10.EGL_ALPHA_SIZE, 8,
                 EGL10.EGL_DEPTH_SIZE, 16,
-                EGL10.EGL_RENDERABLE_TYPE, 4, // EGL_OPENGL_ES2_BIT
+                EGL10.EGL_RENDERABLE_TYPE, 4,
                 EGL10.EGL_SAMPLE_BUFFERS, 1,
                 EGL10.EGL_SAMPLES, 4,
                 EGL10.EGL_NONE

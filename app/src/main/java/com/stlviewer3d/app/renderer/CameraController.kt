@@ -1,6 +1,7 @@
 package com.stlviewer3d.app.renderer
 
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.tan
 
 enum class ViewPreset(val label: String, val yawDeg: Float, val pitchDeg: Float) {
@@ -14,9 +15,8 @@ enum class ViewPreset(val label: String, val yawDeg: Float, val pitchDeg: Float)
 }
 
 /**
- * Contrôleur de caméra orbitale 3D sans blocage de cardan (gimbal lock),
- * avec interpolation fluide lors des changements de vue prédéfinis.
- * Convention géométrique STL : X = droite, Y = profondeur, Z = hauteur (haut).
+ * Contrôleur de caméra orbitale 3D (Perspective & Orthographique CAO) sans blocage de cardan,
+ * avec transitions fluides et mode présentation Turntable.
  */
 class CameraController {
 
@@ -25,6 +25,7 @@ class CameraController {
         private const val MIN_PITCH_DEG = -90f
         private const val MAX_PITCH_DEG = 90f
         private const val ORBIT_SENSITIVITY_DEG_PER_HEIGHT = 210f
+        private const val TURNTABLE_SPEED_DEG_PER_SEC = 28f
     }
 
     var centerX: Float = 0f
@@ -47,6 +48,15 @@ class CameraController {
     var panY: Float = 0f
         private set
 
+    @Volatile
+    var isOrthographic: Boolean = false
+
+    @Volatile
+    var isTurntable: Boolean = false
+
+    @Volatile
+    var isUserTouching: Boolean = false
+
     private var targetYawDeg: Float = yawDeg
     private var targetPitchDeg: Float = pitchDeg
     private var targetDistance: Float = distance
@@ -62,7 +72,7 @@ class CameraController {
     private val matTemp2 = FloatArray(16)
 
     val minDistance: Float
-        get() = (boundingRadius * 0.35f).coerceAtLeast(0.05f)
+        get() = (boundingRadius * 0.25f).coerceAtLeast(0.05f)
 
     val maxDistance: Float
         get() = (boundingRadius * 18.0f).coerceAtLeast(10.0f)
@@ -70,7 +80,6 @@ class CameraController {
     val defaultDistance: Float
         get() {
             val halfFovRad = Math.toRadians((FOV_Y_DEG * 0.5f).toDouble()).toFloat()
-            // Cadrage confortable avec marge autour de la sphère englobante
             return (boundingRadius / tan(halfFovRad) * 1.32f).coerceIn(minDistance, maxDistance)
         }
 
@@ -100,7 +109,6 @@ class CameraController {
 
     @Synchronized
     fun applyPreset(preset: ViewPreset, recenter: Boolean = true) {
-        // Choisir le chemin angulaire le plus court vers la cible yaw
         val deltaYaw = shortestAngleDelta(yawDeg, preset.yawDeg)
         targetYawDeg = yawDeg + deltaYaw
         targetPitchDeg = preset.pitchDeg.coerceIn(MIN_PITCH_DEG, MAX_PITCH_DEG)
@@ -169,46 +177,49 @@ class CameraController {
         isAnimating = true
     }
 
-    /**
-     * Avance l'animation fluide d'un pas temporel.
-     * @return true si l'animation est encore en cours (nécessite un nouveau rendu).
-     */
+    @Synchronized
+    fun getAnglesSnapshot(): Pair<Float, Float> = Pair(yawDeg, pitchDeg)
+
     @Synchronized
     fun stepAnimation(dtSeconds: Float): Boolean {
-        if (!isAnimating) return false
-
         val clampedDt = dtSeconds.coerceIn(0.001f, 0.08f)
-        val alpha = (1.0f - kotlin.math.exp((-14.0f * clampedDt).toDouble()).toFloat()).coerceIn(0.05f, 1.0f)
+        var needsNextFrame = false
 
-        yawDeg += (targetYawDeg - yawDeg) * alpha
-        pitchDeg += (targetPitchDeg - pitchDeg) * alpha
-        distance += (targetDistance - distance) * alpha
-        panX += (targetPanX - panX) * alpha
-        panY += (targetPanY - panY) * alpha
+        if (isAnimating) {
+            val alpha = (1.0f - exp((-14.0f * clampedDt).toDouble()).toFloat()).coerceIn(0.05f, 1.0f)
 
-        val done = abs(targetYawDeg - yawDeg) < 0.08f &&
-            abs(targetPitchDeg - pitchDeg) < 0.08f &&
-            abs(targetDistance - distance) < boundingRadius * 0.001f &&
-            abs(targetPanX - panX) < boundingRadius * 0.001f &&
-            abs(targetPanY - panY) < boundingRadius * 0.001f
+            yawDeg += (targetYawDeg - yawDeg) * alpha
+            pitchDeg += (targetPitchDeg - pitchDeg) * alpha
+            distance += (targetDistance - distance) * alpha
+            panX += (targetPanX - panX) * alpha
+            panY += (targetPanY - panY) * alpha
 
-        if (done) {
-            yawDeg = normalizeAngle(targetYawDeg)
+            val done = abs(targetYawDeg - yawDeg) < 0.08f &&
+                abs(targetPitchDeg - pitchDeg) < 0.08f &&
+                abs(targetDistance - distance) < boundingRadius * 0.001f &&
+                abs(targetPanX - panX) < boundingRadius * 0.001f &&
+                abs(targetPanY - panY) < boundingRadius * 0.001f
+
+            if (done) {
+                yawDeg = normalizeAngle(targetYawDeg)
+                targetYawDeg = yawDeg
+                pitchDeg = targetPitchDeg
+                distance = targetDistance
+                panX = targetPanX
+                panY = targetPanY
+                isAnimating = false
+            } else {
+                needsNextFrame = true
+            }
+        } else if (isTurntable && !isUserTouching) {
+            yawDeg = normalizeAngle(yawDeg + TURNTABLE_SPEED_DEG_PER_SEC * clampedDt)
             targetYawDeg = yawDeg
-            pitchDeg = targetPitchDeg
-            distance = targetDistance
-            panX = targetPanX
-            panY = targetPanY
-            isAnimating = false
-            return false
+            needsNextFrame = true
         }
-        return true
+
+        return needsNextFrame
     }
 
-    /**
-     * Construit la matrice View OpenGL :
-     * View = Translate(panX, panY, -distance) * Rx(-90° + pitch) * Rz(yaw) * Translate(-center)
-     */
     @Synchronized
     fun computeViewMatrix(outView: FloatArray) {
         val yawRad = Math.toRadians(yawDeg.toDouble()).toFloat()
@@ -227,9 +238,21 @@ class CameraController {
     @Synchronized
     fun computeProjectionMatrix(outProj: FloatArray, widthPx: Int, heightPx: Int) {
         val aspect = if (heightPx > 0) widthPx.toFloat() / heightPx.toFloat() else 1f
-        val near = maxOf(boundingRadius * 0.005f, (distance - boundingRadius * 2.5f).coerceAtLeast(boundingRadius * 0.02f))
-        val far = distance + boundingRadius * 8.0f + 10.0f
-        MatrixMath.perspectiveM(outProj, FOV_Y_DEG, aspect, near, maxOf(far, near + 1f))
+        if (isOrthographic) {
+            val halfFovRad = Math.toRadians((FOV_Y_DEG * 0.5f).toDouble()).toFloat()
+            val halfHeight = (distance * tan(halfFovRad)).coerceAtLeast(0.01f)
+            val halfWidth = halfHeight * aspect
+            val near = -boundingRadius * 10.0f - distance
+            val far = distance + boundingRadius * 12.0f + 10.0f
+            MatrixMath.orthoM(outProj, -halfWidth, halfWidth, -halfHeight, halfHeight, near, far)
+        } else {
+            val near = maxOf(
+                boundingRadius * 0.005f,
+                (distance - boundingRadius * 2.5f).coerceAtLeast(boundingRadius * 0.02f)
+            )
+            val far = distance + boundingRadius * 8.0f + 10.0f
+            MatrixMath.perspectiveM(outProj, FOV_Y_DEG, aspect, near, maxOf(far, near + 1f))
+        }
     }
 
     private fun normalizeAngle(deg: Float): Float {

@@ -10,6 +10,15 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
+    <!-- Visibilité du paquet Files by Google et des explorateurs tiers sur Android 11+ -->
+    <queries>
+        <package android:name="com.google.android.apps.nbu.files" />
+        <intent>
+            <action android:name="android.intent.action.GET_CONTENT" />
+            <data android:mimeType="*/*" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
@@ -17,6 +26,16 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.STLViewer3D">
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <activity
             android:name=".MainActivity"
@@ -29,7 +48,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- "Ouvrir avec" pour les types MIME STL explicites -->
+            <!-- "Ouvrir avec" pour les types MIME 3D explicites + Files by Google octet-stream -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -39,12 +58,16 @@
                 <data android:mimeType="model/stl" />
                 <data android:mimeType="model/x.stl-binary" />
                 <data android:mimeType="model/x.stl-ascii" />
+                <data android:mimeType="model/obj" />
+                <data android:mimeType="model/3mf" />
                 <data android:mimeType="application/sla" />
                 <data android:mimeType="application/vnd.ms-pki.stl" />
+                <data android:mimeType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml" />
                 <data android:mimeType="application/x-navistyle" />
+                <data android:mimeType="application/octet-stream" />
             </intent-filter>
 
-            <!-- "Ouvrir avec" par extension .stl / .STL (Téléchargements, Gestionnaires de fichiers) -->
+            <!-- "Ouvrir avec" par extension .stl / .obj / .3mf / .zip -->
             <intent-filter tools:targetApi="s">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -55,23 +78,32 @@
                 <data android:mimeType="*/*" />
                 <data android:pathSuffix=".stl" />
                 <data android:pathSuffix=".STL" />
+                <data android:pathSuffix=".obj" />
+                <data android:pathSuffix=".OBJ" />
+                <data android:pathSuffix=".3mf" />
+                <data android:pathSuffix=".3MF" />
+                <data android:pathSuffix=".zip" />
+                <data android:pathSuffix=".ZIP" />
                 <data android:pathPattern=".*\\.stl" />
                 <data android:pathPattern=".*\\.STL" />
-                <data android:pathPattern=".*\\..*\\.stl" />
-                <data android:pathPattern=".*\\..*\\.STL" />
-                <data android:pathPattern=".*\\..*\\..*\\.stl" />
-                <data android:pathPattern=".*\\..*\\..*\\.STL" />
+                <data android:pathPattern=".*\\.obj" />
+                <data android:pathPattern=".*\\.3mf" />
+                <data android:pathPattern=".*\\.zip" />
             </intent-filter>
 
-            <!-- "Partager vers STL Viewer 3D" depuis Gmail, Drive, etc. -->
+            <!-- "Partager vers STL Viewer 3D" depuis Files by Google, Gmail, Drive, etc. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="model/stl" />
                 <data android:mimeType="model/x.stl-binary" />
                 <data android:mimeType="model/x.stl-ascii" />
+                <data android:mimeType="model/obj" />
+                <data android:mimeType="model/3mf" />
                 <data android:mimeType="application/sla" />
                 <data android:mimeType="application/vnd.ms-pki.stl" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
         </activity>
